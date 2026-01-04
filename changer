@@ -1,0 +1,237 @@
+local InventoryChanger = {Functions = {}, Skins = {}}
+
+do
+	local Players = game:GetService("Players")
+	local TweenService = game:GetService("TweenService")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local Debris = game:GetService("Debris")
+
+	local client = Players.LocalPlayer
+	local Ignored = workspace:WaitForChild("Ignored")
+
+	-- Wait for character to fully load to avoid errors
+	repeat task.wait() until client.Character and client.Character:FindFirstChild("FULLY_LOADED_CHAR")
+
+	-- Meshes folder path (Ensure this exists in your game version)
+	local meshes = ReplicatedStorage:WaitForChild("SkinModules"):WaitForChild("Meshes")
+
+	InventoryChanger.Skins = {
+		["Golden Age"] = {
+			beam_width = 0.2, -- Slightly thicker for visibility
+			beam_shrink = 1.2,
+			pierce_life = {3.5, 4.0}, -- Matches your 3.5-4s request
+			color = ColorSequence.new(Color3.fromRGB(255, 120, 255)),
+			guns = {
+				["[Revolver]"] = {
+					location = meshes.GoldenAge.Revolver,
+					shoot_sound = "rbxassetid://1898322396",
+					C0 = CFrame.new(0.0295, 0.0726, -0.001)
+				}
+			}
+		}
+	}
+
+	local function findGun(name, parent)
+		for _, v in ipairs(parent:GetChildren()) do
+			if v:IsA("Tool") and v.Name == name then
+				return v
+			end
+		end
+	end
+
+	-- Skin Application Logic
+	InventoryChanger.Functions.Equip = function(gunName, skinName)
+		local gun = findGun(gunName, client.Backpack) or findGun(gunName, client.Character)
+		if not gun then return end
+		local skin = InventoryChanger.Skins[skinName]
+		local data = skin and skin.guns[gunName]
+		if not data then return end
+
+		-- Remove old meshes
+		for _, v in ipairs(gun.Default:GetChildren()) do
+			if v:IsA("BasePart") or v:IsA("SpecialMesh") then
+				v:Destroy()
+			end
+		end
+
+		-- Apply new mesh
+		local clone = data.location:Clone()
+		clone.Parent = gun.Default
+
+		local weld = Instance.new("Weld")
+		weld.Part0 = gun.Default
+		weld.Part1 = clone
+		weld.C0 = data.C0
+		weld.Parent = clone
+
+		gun.Default.Transparency = 1
+
+		-- Apply Sound
+		if gun.Handle:FindFirstChild("ShootSound") then
+			gun.Handle.ShootSound.SoundId = data.shoot_sound
+		end
+	end
+
+	local function shrinkBeam(beam, holder, time)
+		TweenService:Create(
+			beam,
+			TweenInfo.new(time, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+			{Width0 = 0, Width1 = 0}
+		):Play()
+		task.delay(time, function()
+			if holder then holder:Destroy() end
+		end)
+	end
+
+	-- Visual Effects Listener
+	InventoryChanger.Functions.CharacterAdded = function(char)
+		-- Auto-equip skin when tool is added
+		char.ChildAdded:Connect(function(child)
+			if child:IsA("Tool") and child.Name == "[Revolver]" then
+				task.wait() -- Brief wait to ensure tool loads
+				InventoryChanger.Functions.Equip("[Revolver]", "Golden Age")
+			end
+		end)
+
+		-- Check backpack on spawn
+		local bpGun = findGun("[Revolver]", client.Backpack)
+		if bpGun then
+			InventoryChanger.Functions.Equip("[Revolver]", "Golden Age")
+		end
+
+		-- Projectile Detection
+		Ignored.DescendantAdded:Connect(function(obj)
+			if not obj:IsA("Beam") then return end
+
+			local gun = findGun("[Revolver]", client.Character)
+			if not gun or not gun:FindFirstChild("Handle") then return end
+
+			local a0, a1 = obj.Attachment0, obj.Attachment1
+			if not a0 or not a1 then return end
+
+			-- Distance Check: Only modify YOUR shots
+			if (a0.WorldPosition - gun.Handle.Position).Magnitude > 8
+			and (a1.WorldPosition - gun.Handle.Position).Magnitude > 8 then
+				return
+			end
+
+			-- Clone holder to control lifespan independently of game logic
+			local holder = obj.Parent:Clone()
+			holder.Parent = Ignored
+			obj.Parent:Destroy() -- Remove original immediately
+
+			local beam = holder:FindFirstChildWhichIsA("Beam", true)
+			if not beam then return end
+
+			local skin = InventoryChanger.Skins["Golden Age"]
+
+			-- Apply Beam Settings
+			beam.Width0 = skin.beam_width
+			beam.Width1 = skin.beam_width
+			beam.Color = skin.color
+			beam.LightEmission = 1
+			beam.Brightness = 7
+			beam.Transparency = NumberSequence.new(0)
+
+			-- Determine Muzzle vs Impact attachments
+			local muzzleAttach = ((a0.WorldPosition - gun.Handle.Position).Magnitude < (a1.WorldPosition - gun.Handle.Position).Magnitude) and beam.Attachment0 or beam.Attachment1
+			local impactAttach = muzzleAttach == beam.Attachment0 and beam.Attachment1 or beam.Attachment0
+
+			-------------------------------------------------------
+			-- FEATURE 1: PINK MUZZLE FLASH
+			-------------------------------------------------------
+			-- A quick, bright pink burst at the muzzle
+			local muzzleFlash = Instance.new("ParticleEmitter")
+			muzzleFlash.Texture = "rbxassetid://6101149270" -- Starburst texture
+			muzzleFlash.Color = ColorSequence.new(Color3.fromRGB(255, 140, 255))
+			muzzleFlash.Size = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 4),
+				NumberSequenceKeypoint.new(1, 0)
+			})
+			muzzleFlash.Lifetime = NumberRange.new(0.3) -- Fast fade
+			muzzleFlash.Rotation = NumberRange.new(0, 360)
+			muzzleFlash.RotSpeed = NumberRange.new(-500, 500)
+			muzzleFlash.LightEmission = 1
+			muzzleFlash.Brightness = 10
+			muzzleFlash.Parent = muzzleAttach
+			muzzleFlash:Emit(1) -- Single burst
+			Debris:AddItem(muzzleFlash, 1)
+
+			-------------------------------------------------------
+			-- FEATURE 2: FALLING PETALS
+			-------------------------------------------------------
+			-- Petals falling with gravity, fading slowly
+			local petalHolder = Instance.new("Part")
+			petalHolder.Anchored = true
+			petalHolder.Transparency = 1
+			petalHolder.CanCollide = false
+			petalHolder.CFrame = CFrame.new(muzzleAttach.WorldPosition)
+			petalHolder.Parent = Ignored
+
+			local petals = Instance.new("ParticleEmitter")
+			petals.Texture = "rbxassetid://6031097225" -- Petal texture
+			petals.Color = ColorSequence.new(Color3.fromRGB(255, 180, 255))
+			petals.Size = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.7),
+				NumberSequenceKeypoint.new(1, 0.3)
+			})
+			petals.Lifetime = NumberRange.new(3, 4.5) -- Persist longer than bullet
+			petals.Speed = NumberRange.new(2, 5)
+			petals.SpreadAngle = Vector2.new(45, 45)
+			petals.Acceleration = Vector3.new(0, -10, 0) -- Gravity
+			petals.Rotation = NumberRange.new(0, 360)
+			petals.RotSpeed = NumberRange.new(-50, 50)
+			-- Transparency: Visible -> Visible -> Fade Out
+			petals.Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0),
+				NumberSequenceKeypoint.new(0.7, 0),
+				NumberSequenceKeypoint.new(1, 1)
+			})
+			petals.Parent = petalHolder
+			petals:Emit(25) -- Emit burst of petals
+			
+			Debris:AddItem(petalHolder, 5)
+
+			-------------------------------------------------------
+			-- FEATURE 3: PINK PIERCE ON WALL
+			-------------------------------------------------------
+			-- Vertical pink neon part that thins and fades over 3.5-4s
+			if impactAttach then
+				local piercePart = Instance.new("Part")
+				piercePart.Name = "PierceFX"
+				piercePart.Anchored = true
+				piercePart.CanCollide = false
+				piercePart.Material = Enum.Material.Neon
+				piercePart.Color = Color3.fromRGB(255, 100, 255) -- Deep Pink
+				
+				-- Initial Size (Vertical strip)
+				piercePart.Size = Vector3.new(0.2, 2.5, 0.2)
+				
+				-- Position exactly at impact
+				piercePart.CFrame = CFrame.new(impactAttach.WorldPosition)
+				piercePart.Parent = Ignored
+
+				-- Calculate random lifetime between 3.5 and 4.0
+				local lifeTime = math.random(skin.pierce_life[1] * 100, skin.pierce_life[2] * 100) / 100
+				
+				local tweenInfo = TweenInfo.new(lifeTime, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+				
+				-- Tween: Thin out and fade to transparent
+				TweenService:Create(piercePart, tweenInfo, {
+					Size = Vector3.new(0, 4, 0), -- Stretch vertically, thin horizontally
+					Transparency = 1
+				}):Play()
+
+				Debris:AddItem(piercePart, lifeTime + 0.1)
+			end
+
+			-- Animate the beam shrinking
+			shrinkBeam(beam, holder, skin.beam_shrink)
+		end)
+	end
+
+	client.CharacterAdded:Connect(InventoryChanger.Functions.CharacterAdded)
+	if client.Character then
+		InventoryChanger.Functions.CharacterAdded(client.Character)
+	end
+end
